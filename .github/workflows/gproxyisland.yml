@@ -37,9 +37,9 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # 版本号 = run_number + 10（和 build.gradle 一致），发布的 tag 也用它
+      # 版本号 = run_number + 30（和 build.gradle 一致），发布的 tag 也用它
       - name: 算版本号
-        run: echo "BUILD_NUMBER=$(( ${{ github.run_number }} + 10 ))" >> "$GITHUB_ENV"
+        run: echo "BUILD_NUMBER=$(( ${{ github.run_number }} + 30 ))" >> "$GITHUB_ENV"
 
       - name: 打包 gproxy 岛 APK
         run: gradle :gproxyisland:assembleRelease --no-daemon
