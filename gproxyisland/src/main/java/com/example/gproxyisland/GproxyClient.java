@@ -327,6 +327,7 @@ class GproxyClient {
         if (id == null || id.isEmpty()) return "额度";
         String s = id.toLowerCase();
         if (s.contains("five_hour") || s.equals("5h")) return "5小时";
+        if (s.equals("extra_usage")) return "额外用量";
         if (s.startsWith("seven_day_")) {
             // 按模型单独算的 7 天额度：seven_day_fable → 7天 Fable
             String f = id.substring("seven_day_".length()).replace('_', ' ');

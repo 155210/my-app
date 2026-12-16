@@ -35,8 +35,14 @@ final class NaiClient {
         long expiresAt;
         /** Anlas 余额，未知 = -1 */
         long anlas = -1;
-        /** V5 免费额度（利用上限）剩余 %，未知 = -1 */
+        /** V5 免费额度（利用上限）常规电量剩余 %（不含额外电量），未知 = -1 */
         double percent = -1;
+        /**
+         * 额外电量 %（官网「Extra Usage」，Opus Usage Boost 买的，usage.purchasedPercent）：
+         * 常规电量用完后接着用，也不扣 Anlas。旧的返回里没有，按 0 算。
+         */
+        double extraPercent;
+        /** 常规电量和额外电量都用完了：再出 V5 会扣 Anlas */
         boolean empty;
         /** 再回 1% 要多少秒，未知 = 0 */
         long secondsToNext;
@@ -97,11 +103,34 @@ final class NaiClient {
         JSONObject usage = o.optJSONObject("usage");
         if (usage == null) usage = sub.optJSONObject("usage");
         if (usage != null && usage.has("percent")) {
-            q.percent = Math.max(0, Math.min(100, usage.optDouble("percent", 0)));
-            q.empty = q.percent <= 0 || usage.optBoolean("isNegative");
+            double p = usage.optDouble("percent", 0);
+            // 常规电量见底（0 或透支）
+            boolean baseOut = p <= 0 || usage.optBoolean("isNegative");
+            q.percent = baseOut ? 0 : Math.min(100, p);
+            double extra = usage.optDouble("purchasedPercent", 0);
+            q.extraPercent = Double.isNaN(extra) ? 0 : Math.max(0, extra);
+            // 常规电量用完会接着用额外电量，两样都没了才真的扣 Anlas
+            q.empty = baseOut && q.extraPercent <= 0;
             q.secondsToNext = usage.optLong("timeUntilNextPercent", 0);
         }
         return q;
+    }
+
+    /** 常规电量 + 额外电量，一共还能用多少 % */
+    static double total(Quota q) {
+        return Math.max(0, q.percent) + Math.max(0, q.extraPercent);
+    }
+
+    /** 「剩 32%」；有额外电量时「剩 1% + 额外 100%」 */
+    static String left(Quota q) {
+        String s = "剩 " + Math.round(q.percent) + "%";
+        long extra = Math.round(q.extraPercent);
+        return extra > 0 ? s + " + 额外 " + extra + "%" : s;
+    }
+
+    /** 一共约几张 V5（常规 + 额外） */
+    static long images(Quota q) {
+        return Math.round(total(q) * IMAGES_PER_PERCENT);
     }
 
     /** 按查询后过去的时间估算现在回到多少 %（不超过 100） */
@@ -117,13 +146,12 @@ final class NaiClient {
         return NumberFormat.getIntegerInstance(Locale.US).format(v);
     }
 
-    /** 岛上一行：NAI Opus · V5 剩 67%（约1159张）· Anlas 8,749 · 01:30 查询 */
+    /** 岛上一行：NAI Opus · V5 剩 67%（约1159张）· Anlas 8,749 · 01:30 查询；有额外电量时「V5 剩 1% + 额外 100%（约1747张）」 */
     static String line(Quota q) {
         StringBuilder b = new StringBuilder("NAI ").append(q.tier);
         if (q.percent >= 0) {
             if (q.empty) b.append(" · V5 免费额度用完");
-            else b.append(" · V5 剩 ").append(Math.round(q.percent)).append("%（约")
-                    .append(Math.round(q.percent * IMAGES_PER_PERCENT)).append("张）");
+            else b.append(" · V5 ").append(left(q)).append("（约").append(images(q)).append("张）");
         }
         if (q.anlas >= 0) b.append(" · Anlas ").append(anlas(q.anlas));
         if (q.at > 0) b.append(" · ").append(Cfg.when(q.at)).append(" 查询");

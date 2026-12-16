@@ -1191,12 +1191,13 @@ public class MainActivity extends Activity {
         sub += " · " + Cfg.when(q.at) + " 查询";
         add(body, label(sub, 12, Ui.MUTED, false), dp(2));
         if (q.percent >= 0) {
-            meter(body, "V5 免费额度", q.empty ? "已用完" : "剩 " + Math.round(q.percent) + "%", q.empty ? Ui.RED_SOFT : Ui.FG,
-                    q.empty ? "再出 V5 会扣 Anlas" : "约 " + Math.round(q.percent * NaiClient.IMAGES_PER_PERCENT) + " 张",
+            meter(body, "V5 免费额度", q.empty ? "已用完" : NaiClient.left(q), q.empty ? Ui.RED_SOFT : Ui.FG,
+                    q.empty ? "再出 V5 会扣 Anlas" : "约 " + NaiClient.images(q) + " 张",
                     q.empty ? 0f : (float) (q.percent / 100.0), q.empty ? Ui.RED : Ui.GREEN);
             String r = NaiClient.refill(q);
             double now = NaiClient.nowPercent(q);
             if (now >= 0 && Math.round(now) > Math.round(q.percent)) r += (r.isEmpty() ? "" : "；") + "按回复速度估计现在约 " + Math.round(now) + "%";
+            if (q.extraPercent > 0 && !q.empty) r += (r.isEmpty() ? "" : "；") + "常规电量用完会接着用额外电量（官网 Extra Usage），两样都用完才扣 Anlas";
             if (!r.isEmpty()) {
                 TextView t = label(r, 12, Ui.MUTED, false);
                 add(body, t, dp(6));

@@ -1265,7 +1265,7 @@ public class IslandService extends Service {
                 it.at = n.at;
                 if (n.percent >= 0) {
                     // NAI 给的是剩余量，条也画剩余
-                    QRow row = new QRow("V5", n.empty ? "用完" : "剩" + Math.round(n.percent) + "%");
+                    QRow row = new QRow("V5", n.empty ? "用完" : NaiClient.left(n).replace(" ", ""));
                     row.fill = n.empty ? 0f : (float) (n.percent / 100.0);
                     row.color = n.empty ? Ui.RED : Ui.GREEN;
                     it.rows.add(row);
