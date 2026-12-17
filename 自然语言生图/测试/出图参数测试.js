@@ -46,13 +46,19 @@ const fails = []; const ok = (c, m) => { if (!c) fails.push(m); console.log((c ?
     r.defStyle = base.nai.styleId === 'st_default' && Nai.fullPrompts(base.nai, { tag: 'cat' }).positive.startsWith('0.8::nnmbpx::');
     // 旧版画师串自动搬进模板
     const old = Params.normalize({ nai: { artist: 'artist:foo', styles: [] } });
-    r.migrate = old.nai.styles.length === 1 && old.nai.styles[0].prefix === 'artist:foo' && old.nai.styleId === old.nai.styles[0].id && old.nai.artist === '';
+    r.migrate = old.nai.styles.filter((x) => !x.blank).length === 1 && old.nai.styles[0].prefix === 'artist:foo' && old.nai.styleId === old.nai.styles[0].id && old.nai.artist === '';
     // 前缀 / 后缀 / 负面
     const n = Object.assign({}, base.nai, { styles: [{ id: 's1', name: '平涂', prefix: 'artist:a', suffix: 'flat color', negative: '3d' }], styleId: 's1' });
     const fp = Nai.fullPrompts(n, { tag: 'cat', negative: 'dog' });
     r.pos = fp.positive; r.negTail = fp.negative.slice(-9);
     r.noStyle = Nai.fullPrompts(Object.assign({}, n, { styleId: '' }), { tag: 'cat' }).positive.startsWith('cat, ');
     r.meta = Nai.buildBody(n, { tag: 'cat' }).meta.style;
+    // 描述后缀：接在英文描述后面；没有描述时单独接；V4 不发
+    const ns = Object.assign({}, n, { styles: [Object.assign({}, n.styles[0], { nlSuffix: 'Soft warm light.' })] });
+    r.ns1 = Nai.fullPrompts(ns, { tag: 'cat', nl: 'A cat sits' }).positive;
+    r.ns2 = Nai.fullPrompts(ns, { tag: 'cat' }).positive;
+    r.ns3 = Nai.fullPrompts(Object.assign({}, ns, { model: 'nai-diffusion-4-full' }), { tag: 'cat', nl: 'A cat.' }).positive;
+    r.nsBlank = Params.BLANK_STYLE.nlSuffix === '' && Params.normalize({ nai: { styles: [{ id: 'x' }] } }).nai.styles[0].nlSuffix === '';
     // 模板绑定的质量词 / 负面提示词：填了用模板的，留空跟「NAI 出图」页
     const nb = Object.assign({}, n, { quality: 'global q', styles: [{ id: 's1', name: 'x', prefix: '', quality: 'tpl q', uc: 'tpl uc', suffix: '', negative: 'extra' }] });
     const fb = Nai.fullPrompts(nb, { tag: 'cat', negative: 'dog' });
@@ -79,6 +85,10 @@ const fails = []; const ok = (c, m) => { if (!c) fails.push(m); console.log((c ?
   ok(u.negTail === ', 3d, dog', '负面 = 通用, 模板负面, AI 补的');
   ok(u.noStyle, '不用模板时没有前缀');
   ok(u.meta === '平涂', '配方里记下用的模板名');
+  ok(u.ns1.endsWith('no text. A cat sits. Soft warm light.'), '描述后缀接在英文描述后面：' + u.ns1);
+  ok(u.ns2.endsWith('no text. Soft warm light.'), '没有英文描述时描述后缀单独接上');
+  ok(!u.ns3.includes('Soft warm'), 'V4 不发描述后缀');
+  ok(u.nsBlank, '老模板、空白模板都有描述后缀这一格');
   ok(u.v3, 'V3 请求：不带 v4_prompt、带 sm，用 V3 默认质量词/负面词');
   ok(u.v4, 'V4 请求：带 v4_prompt，不接英文描述');
   ok(u.v5ddim, 'V5 选了 DDIM 自动换成 Euler Ancestral');
@@ -102,10 +112,10 @@ const fails = []; const ok = (c, m) => { if (!c) fails.push(m); console.log((c ?
   await page.waitForSelector('[data-act="style-add"]');
   await page.click('[data-act="style-add"]');
   const cards = await page.$$('.style-card');
-  ok(cards.length === 2, '新建一套模板');
-  await page.fill('[data-k="nai.styles.1.name"]', '厚涂');
-  await page.fill('[data-k="nai.styles.1.prefix"]', 'artist:thick');
-  await page.fill('[data-k="nai.styles.1.negative"]', 'flat');
+  ok(cards.length === 3, '新建一套模板（内置那套 + 空白 + 新的）');
+  await page.fill('[data-k="nai.styles.2.name"]', '厚涂');
+  await page.fill('[data-k="nai.styles.2.prefix"]', 'artist:thick');
+  await page.fill('[data-k="nai.styles.2.negative"]', 'flat');
   await page.screenshot({ path: OUT + '/画风模板.png' });
   await page.click('.page-head [data-close]');
 
@@ -148,7 +158,7 @@ const fails = []; const ok = (c, m) => { if (!c) fails.push(m); console.log((c ?
   await page.waitForFunction(() => !document.querySelector('#anlas-chip').hidden, null, { timeout: 5000 });
   ok(subCalls > before, '启动时查一次 Anlas');
   const kept = await page.evaluate(() => [UI.settings.nai.styles.length, Nai.activeStyle(UI.settings.nai).name, UI.settings.nai.landscapeSize]);
-  ok(kept[0] === 2 && kept[1] === '厚涂' && kept[2] === '1280×768', '重开后模板和尺寸还在');
+  ok(kept[0] === 3 && kept[1] === '厚涂' && kept[2] === '1280×768', '重开后模板和尺寸还在');
 
   ok(u.bound, '画风模板绑定的质量词、负面提示词优先，留空跟 NAI 出图页');
   await browser.close(); srv.close();

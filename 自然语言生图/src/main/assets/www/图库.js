@@ -1,13 +1,14 @@
 /*
  * 图库.js —— 图库数据：每张图的原图（Blob）和出图配方
  *
- *   gallery       索引数组（新的在前）：{ id, time, ext, bytes, origExt, thumb, desc, tag, nl, extraNegative, meta,
+ *   gallery       索引数组（新的在前；charsOn / charsOff 是手动放进 / 移出的人物标签）：{ id, time, ext, bytes, origExt, thumb, desc, tag, nl, extraNegative, meta,
  *                 fav 收藏, albums 所在相册 id 数组, imported 外部导入, name 导入时的原文件名 }
  *   galleryAlbums 相册（只是分组，不移动文件；一张图可以在多个相册里）：[{ id, name }]
  *   img:<id>      原图 Blob
  *   galleryPrefs  图库自己的偏好：{ size: 小/中/大/铺满, jpg: PNG 自动转 JPG, quality: JPG 质量,
  *                 save: 存到手机的位置 hidden/album/custom, saveTree / saveTreeName: 自选文件夹, saveHide: 自选文件夹里放 .nomedia,
- *                 sort: new/old/name/size 排序, nameRule: 保存到手机的文件名规则, nameCounter: {计数} 用到哪了 }
+ *                 sort: new/old/name/size 排序, nameRule: 保存到手机的文件名规则, nameCounter: {计数} 用到哪了,
+ *                 exportInfo: 保存 / 分享时图片信息 keep 保留 / strip 清除 / ask 每次问（见 导出.js） }
  * 界面在 页面-图库.js。
  *
  * NAI 出的 PNG 里自带出图信息（tEXt 的 Comment JSON + 透明通道最低位的「隐写」信息），
@@ -255,6 +256,7 @@
     // 收藏、相册、排序
     // ------------------------------------------------------------
     let albumList = null;
+    const albumsChanged = () => document.dispatchEvent(new Event('gallery-albums')); // 创作页的「打上标签」跟着更新
     async function albums() {
         if (!albumList) albumList = await Store.get('galleryAlbums', []);
         return albumList;
@@ -266,6 +268,7 @@
         const a = { id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name };
         list.push(a);
         await Store.set('galleryAlbums', list);
+        albumsChanged();
         return a;
     }
     async function renameAlbum(id, name) {
@@ -273,6 +276,7 @@
         if (!a || !String(name || '').trim()) return;
         a.name = String(name).trim();
         await Store.set('galleryAlbums', albumList);
+        albumsChanged();
     }
     /** 删相册：图不删，只是不再属于它 */
     async function removeAlbum(id) {
@@ -281,6 +285,7 @@
         const items = await list();
         items.forEach((x) => { if (x.albums) { x.albums = x.albums.filter((a) => a !== id); if (!x.albums.length) delete x.albums; } });
         await Store.set('gallery', items);
+        albumsChanged();
     }
     /** 批量改：fav 收藏（true/false），或者 album + on 加进 / 移出相册 */
     async function mark(ids, patch) {
@@ -293,6 +298,13 @@
                 const a = new Set(x.albums || []);
                 if (patch.on) a.add(patch.album); else a.delete(patch.album);
                 if (a.size) x.albums = [...a]; else delete x.albums;
+            }
+            // 手动放进 / 移出人物标签：charsOn 自己加的 [{ key, label, en, kind }]，charsOff 自动认出来但不要的 key
+            if (patch.char) {
+                const c = patch.char, on = (x.charsOn || []).filter((y) => y.key !== c.key), off = new Set(x.charsOff || []);
+                if (patch.on) { on.push({ key: c.key, label: c.label, en: c.en || '', kind: c.kind || 'char' }); off.delete(c.key); } else off.add(c.key);
+                if (on.length) x.charsOn = on; else delete x.charsOn;
+                if (off.size) x.charsOff = [...off]; else delete x.charsOff;
             }
         }
         await Store.set('gallery', items);
@@ -335,11 +347,12 @@
         return nameByRule(item, (prefs || PREFS).nameRule, counter) + '.' + (item.ext || 'png');
     }
 
-    /** 存到手机相册（App 里）/ 浏览器下载 */
-    async function saveToPhone(item) {
+    /** 存到手机相册（App 里）/ 浏览器下载；out = { blob, ext } 时存这份（导出.js 处理过图片信息的），不给就存原图 */
+    async function saveToPhone(item, out) {
         await getPrefs(); // 保证保存位置已经同步给外壳
-        const blob = await getBlob(item.id);
+        const blob = out ? out.blob : await getBlob(item.id);
         if (!blob) throw new Error('原图找不到了');
+        if (out && out.ext) item = Object.assign({}, item, { ext: out.ext });
         let name = fileName(item);
         if (/\{计数\}/.test(prefs.nameRule || '')) {
             await setPrefs({ nameCounter: (prefs.nameCounter || 0) + 1 });
@@ -353,6 +366,6 @@
         return '浏览器下载';
     }
 
-    window.Gallery = { list, add, getBlob, remove, saveToPhone, fileName, getPrefs, setPrefs, convertAll, readInfo, removeMany, SIZES, SAVE_MODES,
+    window.Gallery = { list, add, getBlob, remove, saveToPhone, fileName, getPrefs, setPrefs, convertAll, readInfo, pngText, stealthText, removeMany, SIZES, SAVE_MODES,
         albums, addAlbum, renameAlbum, removeAlbum, mark, sorted, SORTS, nameByRule, NAME_RULE, NAME_TOKENS };
 })();

@@ -13,17 +13,17 @@
 
     function save() { Store.set('plan', plan).catch(() => {}); }
 
-    const toP = (im) => ({ desc: im.desc ? plan.desc + '（' + im.desc + '）' : plan.desc, tag: im.tag, nl: im.nl, negative: im.negative, size: im.size });
+    const toP = (im) => ({ desc: im.desc ? plan.desc + '（' + im.desc + '）' : plan.desc, tag: im.tag, nl: im.nl, negative: im.negative, size: CreatePage.draft.sizeAuto === false ? CreatePage.draft.size : im.size }); // 创作页固定了横竖就照它
 
     function render() {
         const box = $('#c-plan-box');
         if (!box) return;
         if (!plan || !plan.images || !plan.images.length) { box.innerHTML = ''; return; }
-        box.innerHTML = '<div class="card" id="c-plan-card"><div class="card-title"><span class="grow" style="flex:1">AI 拆成了 ' + plan.images.length + ' 张</span>'
+        box.innerHTML = '<div class="card" id="c-plan-card"><div class="card-title"><span class="grow" style="flex:1">' + esc(plan.title || 'AI 拆成了 {n} 张').replace('{n}', plan.images.length) + '</span>'
             + '<button class="btn small primary" data-all>全部出图</button><button class="btn small" data-close-plan>收起</button></div>'
             + '<div class="card-sub">' + esc(plan.desc.slice(0, 80)) + '</div>'
             + plan.images.map((im, i) => '<div class="plan-item" data-i="' + i + '">'
-                + '<div class="row"><b class="grow">第 ' + (i + 1) + ' 张 <span class="badge">' + (im.size === 'landscape' ? '横图' : '竖图') + '</span>'
+                + '<div class="row"><b class="grow">第 ' + (i + 1) + ' 张 <span class="badge">' + (toP(im).size === 'landscape' ? '横图' : '竖图') + '</span>'
                 + (im.drawn ? ' <span class="badge acc">已出 ' + im.drawn + ' 次</span>' : '') + '</b>'
                 + '<button class="btn small" data-fill>填到上面</button><button class="btn small" data-one>出这张</button></div>'
                 + (im.desc ? '<div class="plan-desc">' + esc(im.desc) + '</div>' : '')
@@ -57,8 +57,9 @@
         if (n) toast('info', n + ' 张排进出图队列了');
     }
 
-    function show(desc, images) {
-        plan = { desc: String(desc || '').trim(), images: images.map((x) => ({ desc: x.desc || '', tag: x.tag, nl: x.nl, negative: x.negative, size: x.size })), time: Date.now() };
+    /** title 可选：卡片标题，{n} 换成张数（分镜一格一张用） */
+    function show(desc, images, title) {
+        plan = { title: title || '', desc: String(desc || '').trim(), images: images.map((x) => ({ desc: x.desc || '', tag: x.tag, nl: x.nl, negative: x.negative, size: x.size })), time: Date.now() };
         save();
         render();
         const card = $('#c-plan-card');

@@ -6,7 +6,7 @@
  *
  * 另外两种写法（照柏宝绘）：
  *   一段描述拆成多张：run({ plan: 张数（0 = AI 自己定 2~6 张） })，AI 回 {"images":[{desc,tag,nl,negative,size}...]}
- *   重写提示词：run({ rewrite: { tag, nl, negative, hint 附加要求 } })，照原来那个画面重写一遍，这次的 changes 不要
+ *   重写提示词：run({ rewrite: { tag, nl, negative, hint 附加要求, history 前几轮对话 } })，照原来那个画面重写一遍，这次的 changes 不要
  */
 (function () {
     'use strict';
@@ -86,6 +86,13 @@
         if (cur.nl) lines.push('nl: ' + cur.nl);
         if (cur.negative) lines.push('negative: ' + cur.negative);
         lines.push('', '这次不用写 changes。');
+        // 对话改词：前几轮的要求和用户没接受的改动（对话改词.js 传进来）
+        const hist = (Array.isArray(cur.history) ? cur.history : []).map((x) => String(x || '').trim()).filter(Boolean);
+        if (hist.length) {
+            lines.push('', '【前几轮的对话（上面当前的提示词已经是按这些改过、用户挑着接受之后的结果）】');
+            hist.forEach((x, i) => lines.push((i + 1) + '. ' + x.slice(0, 300)));
+            lines.push('用户没接受的改动说明他不想要，这轮别再改回去；这轮只按下面的新要求改，没提到的地方尽量不动。');
+        }
         if (hint) {
             lines.push('', '【用户对这次重写的额外要求（优先级最高）】', hint,
                 '按这条要求改写。它和上面「不要换画面」等约束冲突时，以这条要求为准；要求没提到的部分照旧保持原来的画面。');
@@ -164,7 +171,8 @@
         const tries = 1 + (opt.retries == null ? retriesOf(settings) : opt.retries);
         const planning = opt.plan !== undefined && opt.plan !== false && opt.plan !== null;
         const nlOn = settings.nai.naturalLanguage && Params.supportsNl(settings.nai.model);
-        const task = planning ? planNote(opt.plan, nlOn) : opt.rewrite ? rewriteNote(opt.rewrite) : '';
+        // opt.task / opt.parse：别的写法自带说明和解析（漫画.js）；opt.note 附在说明后面（分镜一格一张）
+        const task = [opt.task || (planning ? planNote(opt.plan, nlOn) : opt.rewrite ? rewriteNote(opt.rewrite) : ''), opt.note].filter(Boolean).join('\n\n');
         let lastErr = null, hint = '';
         for (let i = 0; i < tries; i++) {
             const r = await Api.chat({
@@ -176,7 +184,7 @@
             });
             let res;
             try {
-                res = planning ? parsePlan(r.content, opt.plan) : parseReply(r.content);
+                res = opt.parse ? opt.parse(r.content) : planning ? parsePlan(r.content, opt.plan) : parseReply(r.content);
             } catch (e) {
                 lastErr = e;
                 hint = '（上次你的回复格式不对：' + e.message + '。这次只输出一段 JSON，不要别的内容。）';
@@ -184,12 +192,16 @@
             }
             // 重写不要 changes（建档在第一次写时已经做过，柏宝绘也是丢掉）；多张时 changes 只跟第一张走一次
             const raw = opt.rewrite ? '' : r.content;
-            const filt = (x, rawOf) => filters.reduce((y, fn) => fn(y, settings) || y, Object.assign(x, { raw: rawOf }));
+            const filt = (x, rawOf) => applyFilters(Object.assign(x, { raw: rawOf }), settings);
+            if (opt.parse) return Object.assign(res, { raw: r.content });
             if (planning) return { images: res.images.map((x, k) => Object.assign(filt(x, k ? '' : raw), { raw: k ? '' : r.content })), raw: r.content };
             return Object.assign(filt(res, raw), { raw: r.content });
         }
         throw new Error(lastErr.message + '（已自动重试）');
     }
 
-    window.Writer = { DEFAULT_SPEC, PLAN_MAX, run, parseReply, parsePlan, planNote, rewriteNote, buildMessages, messagesFor, retriesOf, addContext, addFilter, addMessages };
+    /** AI 回复解析好以后过一遍 addFilter 的扩展（自定义解析的自己调） */
+    const applyFilters = (x, settings) => filters.reduce((y, fn) => fn(y, settings) || y, x);
+
+    window.Writer = { applyFilters, DEFAULT_SPEC, PLAN_MAX, run, parseReply, parsePlan, planNote, rewriteNote, buildMessages, messagesFor, retriesOf, addContext, addFilter, addMessages };
 })();

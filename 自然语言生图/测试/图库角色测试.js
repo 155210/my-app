@@ -46,12 +46,25 @@ const fails = []; const ok = (c, m) => { if (!c) fails.push(m); console.log((c ?
   ok(by['初音未来唱歌'] === '初音未来:char 博歌樂:work', '权重写法 {hatsune_miku} 也认，作品单独列：' + by['初音未来唱歌']);
   ok(by['两个人'] === '初音未来:char 将军:char', '多角色里的标签也认；同人身份标签算到角色库「将军」名下：' + by['两个人']);
   ok(by['风景'] === '', '没角色的图什么都不列');
+  // 标签库里没有的新角色（AI 写成「名字 (作品)」）
+  const det2 = await page.evaluate(async () => {
+    const items = [
+      { id: 'a', desc: '', tag: '1girl, zzyzx girl (my original series), smile', meta: {} },
+      { id: 'b', desc: '', tag: '1girl, hatsune miku (vocaloid)', meta: {} },
+      { id: 'c', desc: '', tag: '1girl, bow (weapon), star (sky), shirt, canvas (medium), artist:hoshi (snacherubi), 0.8::artist:abc (def)::', meta: {} },
+    ];
+    const m = await GalleryChars.index(items);
+    return items.map((x) => m.get(x.id).map((c) => c.label + ':' + c.kind).join(' '));
+  });
+  ok(det2[0] === 'zzyzx girl (my original series):char', '标签库里没有的新角色也列出来：' + det2[0]);
+  ok(det2[1] === '初音未来:char', '「名字 (作品)」括号前对得上已有角色就算那个角色：' + det2[1]);
+  ok(det2[2] === '', '弓 (武器)、canvas (medium)、artist:画师 这些都不算人物：' + det2[2]);
 
   // 界面：筛选条
   await page.click('#tabbar [data-tab="gallery"]');
   await page.waitForSelector('#g-chips');
   const chips = await page.$$eval('#g-chips button', (b) => b.map((x) => x.textContent));
-  ok(chips[0] === '全部' && chips[1] === '初音未来2' && chips.includes('小雪1') && chips.includes('将军1') && chips[chips.length - 1] === '作品博歌樂1', '筛选条：角色按张数排前，作品在后：' + chips.join(' / '));
+  ok(chips[0] === '全部4' && chips[1] === '初音未来2' && chips.includes('小雪1') && chips.includes('将军1') && chips[chips.length - 1] === '作品博歌樂1', '筛选条：角色按张数排前，作品在后：' + chips.join(' / '));
   await page.click('#g-chips button:nth-child(2)');
   await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 2);
   ok((await page.textContent('.g-bar .card-sub')).includes('筛出 2 / 4'), '点「初音未来」只剩 2 张');
@@ -130,6 +143,104 @@ const fails = []; const ok = (c, m) => { if (!c) fails.push(m); console.log((c ?
   await page.waitForFunction(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '作品VOCALOID1'), null, { timeout: 5000 }).catch(() => {});
   ok(await page.evaluate(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '作品VOCALOID1')), '重开后改的名字还在');
   await page.screenshot({ path: OUT + '/改中文名.png' });
+
+  // ---------- 全部标签列表、AI 翻成中文、给新人物起名 ----------
+  let aiAsk = '';
+  await page.route('https://ai.test/**', async (r) => {
+    if (r.request().method() === 'OPTIONS') return r.fulfill({ status: 204, headers: CORS });
+    aiAsk = JSON.parse(r.request().postData()).messages.map((m) => m.content).join('\n');
+    return r.fulfill({ headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify({ choices: [{ message: { content: '好的：{"zzyzx girl (my original series)": "兹兹女孩", "kafka (honkai: star rail)": "卡芙卡"}' } }] }) });
+  });
+  await page.evaluate(async () => {
+    Object.assign(UI.settings.ai, { url: 'https://ai.test/v1', model: 'm', key: 'x' }); UI.saveSettings();
+    const c = document.createElement('canvas'); c.width = 32; c.height = 48;
+    const b = await new Promise((r) => c.toBlob(r, 'image/png'));
+    await Gallery.add(b, 'png', { desc: '新人物', tag: '1girl, zzyzx girl (my original series), canvas (medium)', meta: { positive: '1girl, zzyzx girl (my original series), canvas (medium)' } });
+    await Gallery.add(b, 'png', { desc: '星铁', tag: '1girl, kafka (honkai: star rail)', meta: { positive: '1girl, kafka (honkai: star rail)' } });
+    await GalleryPage.refresh();
+  });
+  await page.waitForSelector('#g-chip-more');
+  ok(!(await page.$$eval('#g-chips button', (b) => b.map((x) => x.textContent))).some((t) => t.includes('canvas')), '筛选条里没有 canvas (medium)');
+  await page.click('#g-chip-more');
+  await page.waitForSelector('.g-cp-body [data-key]');
+  const groups = await page.$$eval('.g-cp-body .section-title', (x) => x.map((e) => e.textContent));
+  ok(groups.length === 2 && groups[0].startsWith('人物') && groups[1].startsWith('作品'), '点「N 个 ▾」打开全部列表，分人物、作品：' + groups.join(' / '));
+  await page.fill('.g-cp-q', 'zzyzx');
+  ok((await page.$$('.g-cp-body [data-key]')).length === 1, '列表里能搜');
+  await page.fill('.g-cp-q', '');
+  ok((await page.textContent('[data-tr]')).includes('AI 翻成中文'), '有「AI 翻成中文」按钮：' + await page.textContent('[data-tr]'));
+  // 先自己给一个起名，AI 不覆盖
+  await page.evaluate(() => GalleryChars.setZh('kafka (honkai: star rail)', '我的卡芙卡', 'me'));
+  await page.click('[data-tr]');
+  await page.waitForFunction(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent.startsWith('兹兹女孩')), null, { timeout: 5000 }).catch(() => {});
+  const chips3 = await page.$$eval('#g-chips button', (b) => b.map((x) => x.textContent));
+  ok(chips3.some((t) => t.startsWith('兹兹女孩')), 'AI 翻译后筛选条显示中文：' + chips3.join(' / '));
+  ok(chips3.some((t) => t.startsWith('我的卡芙卡')) && !aiAsk.includes('kafka'), '自己起的名字不发给 AI、不被覆盖');
+  ok(JSON.stringify(await page.evaluate(() => Store.get('charZh'))).includes('兹兹女孩'), '翻译结果存起来了');
+  // 长按新人物改名
+  const zz = await page.$('#g-chips button[data-key="tag:zzyzx girl (my original series)"]'); const zb = await zz.boundingBox();
+  await page.mouse.move(zb.x + 10, zb.y + 5); await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up();
+  await page.waitForSelector('.dialog [data-v]');
+  await page.fill('.dialog [data-v]', '小兹');
+  await page.click('.dialog [data-ok]');
+  await page.waitForFunction(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent.startsWith('小兹')));
+  ok(true, '标签库里没有的新人物也能长按改中文名');
+  await page.click('#g-chip-more');
+  await page.click('.g-cp-body [data-key="tag:zzyzx girl (my original series)"]');
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 1);
+  ok(true, '在列表里点一个 → 只看这个人物');
+  await page.screenshot({ path: OUT + '/人物列表.png' });
+
+  // ---------- 手动把图放进 / 移出人物标签 ----------
+  await page.click('#g-chips button[data-key=""]');
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 6);
+  const landId = await page.evaluate(async () => (await Gallery.list()).find((x) => x.desc === '风景').id);
+  const lp = async (sel) => { const b = await (await page.$(sel)).boundingBox(); await page.mouse.move(b.x + 10, b.y + 10); await page.mouse.down(); await page.waitForTimeout(650); await page.mouse.up(); };
+  await lp('.thumb[data-id="' + landId + '"]');
+  await page.click('.sheet .menu-item[data-k="chars"]');
+  await page.waitForSelector('.g-cp-body [data-key]');
+  ok(!(await page.$('.g-cp-body button.on')), '「风景」原来没有人物标签，列表里都不亮');
+  await page.click('.g-cp-body [data-key="tag:hatsune miku"]');
+  await page.waitForSelector('.g-cp-body button.on[data-key="tag:hatsune miku"]');
+  ok(true, '点「初音未来」→ 这张放进去，按钮亮了');
+  // 新起一个人物标签
+  await page.click('.sheet [data-new]');
+  await page.fill('.dialog [data-v]', '我的原创');
+  await page.click('.dialog [data-ok]');
+  await page.waitForSelector('.g-cp-body button.on[data-key="me:我的原创"]');
+  ok(true, '新的人物标签也能起');
+  await page.click('.sheet [data-close]');
+  await page.waitForFunction(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '我的原创1'));
+  const miku = await page.$eval('#g-chips button[data-key="tag:hatsune miku"]', (b) => b.textContent);
+  ok(miku.endsWith('3'), '筛选条上「初音未来」多了一张：' + miku);
+  ok(await page.evaluate(async (id) => (await Gallery.list()).length === 6 && !!(await Gallery.getBlob(id)), landId), '图没有被移动或复制');
+  // 多选：移出当前筛选的标签
+  await page.click('#g-chips button[data-key="tag:hatsune miku"]');
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 3);
+  await page.click('#g-sel');
+  await page.click('.thumb[data-id="' + landId + '"]');
+  await page.click('#g-sel-more');
+  await page.click('.sheet .menu-item[data-k="charOut"]');
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 2);
+  ok(true, '多选后「移出「初音未来」」，这张从这个标签里拿走');
+  // 自动认出来的也能移出：多选两张放进「我的原创」
+  await page.click('#g-chips button[data-key="me:我的原创"]');
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 1);
+  await page.click('#g-chips button[data-key=""]');
+  await page.waitForFunction(() => document.querySelectorAll('.thumb').length === 6);
+  await page.click('#g-sel');
+  await page.click('.thumb:nth-child(1)'); await page.click('.thumb:nth-child(2)');
+  await page.click('#g-sel-more');
+  await page.click('.sheet .menu-item[data-k="chars"]');
+  await page.click('.g-cp-body [data-key="me:我的原创"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '我的原创3'), null, { timeout: 4000 }).catch(() => {});
+  ok(await page.evaluate(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '我的原创3')), '多选两张一起放进标签');
+  // 重开后还在
+  await page.reload();
+  await page.waitForSelector('#c-tag');
+  await page.click('#tabbar [data-tab="gallery"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '我的原创3'), null, { timeout: 5000 }).catch(() => {});
+  ok(await page.evaluate(() => [...document.querySelectorAll('#g-chips button')].some((b) => b.textContent === '我的原创3')), '重开后手动放的标签还在');
 
   await browser.close(); srv.close();
   console.log(fails.length ? '\n失败 ' + fails.length + ' 项：\n' + fails.join('\n') : '\n全部通过');

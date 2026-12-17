@@ -10,10 +10,14 @@
     const root = () => $('#view-gallery');
     const ICON_MORE = '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>';
     const ICON_SEL = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg>';
+    const ICON_TAG = '<svg viewBox="0 0 24 24"><path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1.5"/></svg>';
     const ICON_STAR = '<svg viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>';
     const ICON_ALBUM = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
     const ICON_READ = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6"/></svg>';
     const ICON_INFO = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>';
+    const ICON_SHARE = '<svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg>';
+    const ICON_EXPORT = '<svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/></svg>';
+    const ICON_DATE = '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>';
 
     const mb = (n) => (n < 102400 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + ' MB');
 
@@ -46,9 +50,13 @@
         });
     }
 
+    /** 保存 / 分享都经过 导出.js，按图库选项里的「图片信息」保留、清除或每次问 */
     async function save(item) {
+        if (window.ExportInfo) return ExportInfo.save([item]);
         try { toast('success', await Gallery.saveToPhone(item), '已保存'); } catch (err) { toast('error', err.message, '保存失败'); }
     }
+    const share = (item) => ExportInfo.share([item]);
+    const exportAs = (item) => ExportInfo.open([item], 'save');
 
     async function confirmDelete(item) {
         if (!await UI.confirmBox('删除这张图？', '只删 App 里的，已经存到相册的不受影响。', '删除', true)) return false;
@@ -61,7 +69,8 @@
     // ------------------------------------------------------------
     let gridUrls = [];
     let sel = null;        // 多选模式：选中的 id 集合；null = 没在多选
-    const filt = { q: '', key: '', view: '' }; // 搜索词、选中的角色 / 作品（GalleryChars 的 key）、看哪组：'' 全部 / 'fav' 收藏 / 相册 id
+    let lastFound = new Map(), lastChips = []; // 上次刷新认出的人物（「放到人物标签」用）
+    const filt = { q: '', key: '', view: '', date: { k: '' } }; // 搜索词、选中的角色 / 作品（GalleryChars 的 key）、看哪组：'' 全部 / 'fav' 收藏 / 相册 id、日期（图库日期.js）
     let shownIds = null;   // 筛选后网格里的图（null = 没筛选），大图左右滑只在这些里换
     let qTimer = 0;
     let observer = null;
@@ -81,15 +90,26 @@
             $('#g-import', r).onclick = pickAndImport;
             return;
         }
+        const hiddenN = window.R18 ? items.filter((x) => !R18.visible(x)).length : 0; // R18 开关关着时藏起来的
+        if (hiddenN) items = items.filter(R18.visible);
+        if (!items.length) {
+            r.innerHTML = '<div class="empty"><b>没有可显示的图</b>' + hiddenN + ' 张 R18 图藏起来了，到设置页「R18」打开「显示 R18 图」才显示'
+                + '<div class="btns" style="justify-content:center"><button class="btn" id="g-r18">去设置</button></div></div>';
+            $('#g-r18', r).onclick = () => SettingsPage.open('r18');
+            return;
+        }
         const all = items;
         const albums = await Gallery.albums();
         if (filt.view && filt.view !== 'fav' && !albums.some((a) => a.id === filt.view)) filt.view = '';
         const inView = (x) => !filt.view || (filt.view === 'fav' ? x.fav : (x.albums || []).includes(filt.view));
         const found = window.GalleryChars ? await GalleryChars.index(all) : new Map();
         const chipList = window.GalleryChars ? GalleryChars.chips(found) : [];
+        lastFound = found; lastChips = chipList;
         if (filt.key && !chipList.some((c) => c.key === filt.key)) filt.key = '';
-        const filtering = !!(filt.q.trim() || filt.key || filt.view);
-        items = Gallery.sorted(all, p.sort).filter((x) => inView(x) && (!filt.key || (found.get(x.id) || []).some((c) => c.key === filt.key))
+        const dateOn = !!(window.GalleryDate && GalleryDate.on(filt.date));
+        const inDate = (x) => !dateOn || GalleryDate.match(x, filt.date);
+        const filtering = !!(filt.q.trim() || filt.key || filt.view || dateOn);
+        items = Gallery.sorted(all, p.sort).filter((x) => inView(x) && inDate(x) && (!filt.key || (found.get(x.id) || []).some((c) => c.key === filt.key))
             && (!window.GalleryChars || GalleryChars.matches(x, found.get(x.id) || [], filt.q)));
         shownIds = filtering ? items.map((x) => x.id) : null;
         const total = all.reduce((a, x) => a + (x.bytes || 0), 0);
@@ -97,30 +117,31 @@
         if (sel) for (const id of [...sel]) if (!items.some((x) => x.id === id)) sel.delete(id);
         const favN = all.filter((x) => x.fav).length;
         const viewRow = '<div class="g-views"><div class="g-chips" id="g-views">'
-            + '<button data-view=""' + (filt.view ? '' : ' class="on"') + '>全部</button>'
+            + '<button data-view=""' + (filt.view ? '' : ' class="on"') + '>全部<span>' + all.length + '</span></button>'
             + '<button data-view="fav"' + (filt.view === 'fav' ? ' class="on"' : '') + '>★ 收藏<span>' + favN + '</span></button>'
             + albums.map((a) => '<button data-view="' + esc(a.id) + '"' + (filt.view === a.id ? ' class="on"' : '') + '>' + esc(a.name)
                 + '<span>' + all.filter((x) => (x.albums || []).includes(a.id)).length + '</span></button>').join('')
             + '<button data-view="+" class="add">＋ 相册</button></div>'
+            + (window.GalleryDate ? '<button class="g-date' + (dateOn ? ' on' : '') + '" id="g-date" aria-label="按日期筛选">' + ICON_DATE + '<span>' + esc(dateOn ? GalleryDate.label(filt.date) : '日期') + '</span></button>' : '')
             + '<select id="g-sort" aria-label="排序">' + Gallery.SORTS.map(([k, t]) => '<option value="' + k + '"' + (k === p.sort ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>';
         const filterRow = viewRow + '<div class="g-filter"><input type="search" id="g-q" placeholder="搜角色、描述、标签（中文英文都行）" value="' + esc(filt.q) + '">'
-            + (chipList.length ? '<div class="g-chips" id="g-chips"><button data-key=""' + (filt.key ? '' : ' class="on"') + '>全部</button>'
-                + chipList.map((c) => '<button data-key="' + esc(c.key) + '"' + (c.key === filt.key ? ' class="on"' : '') + ' title="' + esc(c.en || '') + '">'
-                    + (c.kind === 'work' ? '<i>作品</i>' : '') + esc(c.label) + '<span>' + c.n + '</span></button>').join('') + '</div>'
-                + '<div class="g-hint">长按名字可以改中文名</div>' : '')
+            + (chipList.length ? '<div class="g-chiprow"><div class="g-chips" id="g-chips"><button data-key=""' + (filt.key ? '' : ' class="on"') + '>全部<span>' + all.filter(inView).length + '</span></button>'
+                + chipList.map((c) => chipHtml(c, c.key === filt.key)).join('') + '</div>'
+                + '<button class="btn small" id="g-chip-more">' + chipList.length + ' 个 ▾</button></div>'
+                + '<div class="g-hint">长按名字可以改中文名，点右边看全部</div>' : '')
             + '</div>';
         r.innerHTML = (sel
             ? '<div class="g-bar sel-bar"><button class="icon-btn" id="g-sel-x" aria-label="退出多选">' + UI.ICON.close + '</button>'
                 + '<b class="grow" id="g-sel-n"></b><button class="btn small" id="g-sel-all"></button>'
-                + '<button class="btn small" id="g-sel-more">收藏 / 相册</button><button class="btn small" id="g-sel-save">保存</button><button class="btn small danger" id="g-sel-del">删除</button></div>'
+                + '<button class="btn small" id="g-sel-more">收藏 / 相册</button><button class="btn small" id="g-sel-save">保存</button><button class="icon-btn" id="g-sel-share" aria-label="分享">' + ICON_SHARE + '</button><button class="btn small danger" id="g-sel-del">删除</button></div>'
             : '<div class="g-bar"><span class="card-sub">' + (filtering ? '筛出 ' + items.length + ' / ' + all.length + ' 张' : '共 ' + all.length + ' 张' + (total ? ' · ' + mb(total) : '')) + '</span>'
                 + '<div class="seg" id="g-size">' + Gallery.SIZES.map(([k, t]) => '<button data-v="' + k + '"' + (k === p.size ? ' class="on"' : '') + '>' + t + '</button>').join('') + '</div>'
                 + '<button class="icon-btn" id="g-sel" aria-label="多选">' + ICON_SEL + '</button>'
                 + '<button class="icon-btn" id="g-read" aria-label="读取图片信息">' + ICON_READ + '</button>'
                 + '<button class="icon-btn" id="g-opts" aria-label="图库选项">' + ICON_MORE + '</button></div>')
             + filterRow
-            + (items.length ? '' : '<div class="empty" style="margin-top:8vh"><b>' + (filt.view === 'fav' && !filt.q && !filt.key ? '还没有收藏' : filt.view && !filt.q && !filt.key ? '这个相册还是空的' : '没有符合的图')
-                + '</b>' + (filt.view && !filt.q && !filt.key ? '长按图片（或多选后点「收藏 / 相册」）就能放进来' : '换个词，或者点「全部」') + '</div>')
+            + (items.length ? '' : '<div class="empty" style="margin-top:8vh"><b>' + (filt.view === 'fav' && !filt.q && !filt.key && !dateOn ? '还没有收藏' : filt.view && !filt.q && !filt.key && !dateOn ? '这个相册还是空的' : dateOn && !filt.q && !filt.key ? GalleryDate.label(filt.date) + '没有图' : '没有符合的图')
+                + '</b>' + (filt.view && !filt.q && !filt.key && !dateOn ? '长按图片（或多选后点「收藏 / 相册」）就能放进来' : dateOn ? '换个日期，或者点日期按钮选「全部日期」' : '换个词，或者点「全部」') + '</div>')
             + '<div class="grid size-' + p.size + '">' + items.map((x) => {
                 const m = x.meta || {};
                 const ar = full && m.width && m.height ? ' style="aspect-ratio:' + m.width + '/' + m.height + '"' : '';
@@ -145,6 +166,11 @@
             }, 250);
         };
         $('#g-sort', r).onchange = async (e) => { await Gallery.setPrefs({ sort: e.target.value }); refresh(); };
+        const dateBtn = $('#g-date', r);
+        if (dateBtn) dateBtn.onclick = async () => {
+            const d = await GalleryDate.pick(filt.date, all.filter(inView));
+            if (d) { filt.date = d; refresh(); }
+        };
         const views = $('#g-views', r);
         views.onclick = async (e) => {
             const b = e.target.closest('[data-view]'); if (!b) return;
@@ -164,16 +190,8 @@
                 filt.key = b.dataset.key === filt.key ? '' : b.dataset.key;
                 refresh();
             };
-            // 长按名字改名：标签库里的标签改中文名；角色库的角色打开角色编辑
-            onLongPress(chipBox, (e) => e.target.closest && e.target.closest('[data-key]:not([data-key=""])'), async (b) => {
-                const key = b.dataset.key;
-                if (key.startsWith('tag:') && window.TagLib) {
-                    if (await TagLib.editZh(key.slice(4)) !== null) refresh();
-                } else if (key.startsWith('lib:') && window.CharLib) {
-                    const c = CharLib.list.find((x) => 'lib:' + x.id === key);
-                    if (c) CharLib.edit(c, () => refresh());
-                }
-            });
+            onLongPress(chipBox, (e) => e.target.closest && e.target.closest('[data-key]:not([data-key=""])'), (b) => renameChip(b.dataset.key, refresh));
+            $('#g-chip-more', r).onclick = () => openChipPanel(chipList);
         }
         onLongPress(grid, (e) => e.target.closest && e.target.closest('[data-id]'), (b) => { if (sel) toggle(b); else thumbMenu(b.dataset.id); });
         if (sel) bindSelBar(r, items);
@@ -204,6 +222,130 @@
     }
 
     // ------------------------------------------------------------
+    // 人物 / 作品标签：改名、全部列表（搜索、分组）、AI 翻成中文
+    // ------------------------------------------------------------
+    const chipHtml = (c, on) => '<button data-key="' + esc(c.key) + '"' + (on ? ' class="on"' : '') + ' title="' + esc(c.en || '') + '">'
+        + (c.kind === 'work' ? '<i>作品</i>' : '') + esc(c.label) + '<span>' + c.n + '</span></button>';
+
+    /** 长按改名：标签库里有的改标签库的中文名；标签库没有的新人物存图库自己的；角色库的角色打开角色编辑 */
+    async function renameChip(key, done) {
+        if (key.startsWith('lib:') && window.CharLib) {
+            const c = CharLib.list.find((x) => 'lib:' + x.id === key);
+            if (c) CharLib.edit(c, () => done());
+            return;
+        }
+        if (!key.startsWith('tag:')) return;
+        const en = key.slice(4);
+        const inLib = window.TagLib && (await TagLib.load(), TagLib.get(en));
+        if (inLib && inLib[1]) { if (await TagLib.editZh(en) !== null) done(); return; }
+        const zh = await ask('改中文名', GalleryChars.zhOf(en), en, '保存');
+        if (zh === null) return;
+        await GalleryChars.setZh(en, zh, 'me');
+        toast('success', '改成「' + zh + '」');
+        done();
+    }
+
+    /**
+     * 「放到人物标签」：选一个已有的人物 / 作品（或角色库里的角色、新起一个名字），把这几张图放进去。
+     * 只有一张图时，已经在的标签标亮，点一下就移出。改了返回 true
+     */
+    function pickChars(ids) {
+        return new Promise((resolve) => {
+            let q = '', changed = false;
+            const one = ids.length === 1;
+            const all = lastChips.slice();
+            if (window.CharLib) for (const c of CharLib.list || []) if (!all.some((x) => x.key === 'lib:' + c.id)) all.push({ key: 'lib:' + c.id, label: c.name, kind: 'char', n: 0 });
+            const L = UI.openLayer('sheet', '<div class="grip"></div><h3>' + (one ? '这张图的人物标签' : '把 ' + ids.length + ' 张放到人物标签') + '</h3>'
+                + '<div class="card-sub" style="margin:-6px 0 8px">' + (one ? '亮着的是这张图现在有的，点一下放进 / 移出。' : '点一个，选中的图都放进去。') + '不会移动或复制图片。</div>'
+                + '<input type="search" class="g-cp-q" placeholder="搜名字（中文英文都行）">'
+                + '<div class="g-cp-body"></div>'
+                + '<div class="btns"><button class="btn" data-new>＋ 新的人物标签</button><button class="btn primary" data-close>好</button></div>',
+            { onClose: () => resolve(changed) });
+            const body = $('.g-cp-body', L.box);
+            const has = (key) => one && (lastFound.get(ids[0]) || []).some((x) => x.key === key);
+            const draw = () => {
+                const k = q.trim().toLowerCase();
+                const hit = all.filter((c) => !k || (c.label + ' ' + (c.en || '')).toLowerCase().includes(k));
+                const group = (kind, title) => {
+                    const g = hit.filter((c) => c.kind === kind);
+                    return g.length ? '<div class="section-title">' + title + '</div><div class="g-chips wrap">' + g.map((c) => chipHtml(c, has(c.key))).join('') + '</div>' : '';
+                };
+                body.innerHTML = hit.length ? group('char', '人物') + group('work', '作品') : '<div class="empty">没有符合的，点下面「新的人物标签」起一个</div>';
+            };
+            const put = async (c, on) => {
+                await Gallery.mark(ids, { char: c, on });
+                changed = true;
+                lastFound = await GalleryChars.index(await Gallery.list());
+                toast('success', (on ? '放进「' : '移出「') + c.label + '」' + (one ? '' : ' ' + ids.length + ' 张'));
+            };
+            draw();
+            $('.g-cp-q', L.box).oninput = (e) => { q = e.target.value; draw(); };
+            body.addEventListener('click', async (e) => {
+                const b = e.target.closest('[data-key]'); if (!b) return;
+                const c = all.find((x) => x.key === b.dataset.key);
+                if (!c) return;
+                const on = !has(c.key);
+                await put(c, on);
+                if (one) draw(); else UI.closeLayer(L);
+            });
+            $('[data-new]', L.box).onclick = async () => {
+                const name = await ask('新的人物标签', q.trim(), '比如：小雪、自创角色 A', '放进去');
+                if (!name) return;
+                const c = all.find((x) => x.label === name) || { key: 'me:' + name, label: name, kind: 'char', n: 0 };
+                if (!all.includes(c)) all.unshift(c);
+                await put(c, true);
+                if (one) draw(); else UI.closeLayer(L);
+            };
+        });
+    }
+
+    function openChipPanel(list) {
+        let q = '';
+        const L = UI.openLayer('sheet', '<div class="grip"></div><h3>人物和作品</h3>'
+            + '<input type="search" class="g-cp-q" placeholder="搜名字（中文英文都行）">'
+            + '<div class="g-cp-body"></div>'
+            + '<div class="btns"><button class="btn" data-tr></button><button class="btn primary" data-close>关闭</button></div>');
+        const body = $('.g-cp-body', L.box), trBtn = $('[data-tr]', L.box);
+        const draw = () => {
+            const k = q.trim().toLowerCase();
+            const hit = list.filter((c) => !k || (c.label + ' ' + (c.en || '')).toLowerCase().includes(k));
+            const group = (kind, title) => {
+                const g = hit.filter((c) => c.kind === kind);
+                return g.length ? '<div class="section-title">' + title + ' · ' + g.length + '</div><div class="g-chips wrap">' + g.map((c) => chipHtml(c, c.key === filt.key)).join('') + '</div>' : '';
+            };
+            body.innerHTML = (hit.length ? group('char', '人物') + group('work', '作品') : '<div class="empty">没有符合的</div>')
+                + '<div class="g-hint">点一下只看这个人物；长按改中文名</div>';
+            const noZh = list.filter((c) => !c.zh && c.key.startsWith('tag:')).length;
+            trBtn.textContent = noZh ? 'AI 翻成中文（' + noZh + ' 个）' : '都有中文名了';
+            trBtn.disabled = !noZh;
+        };
+        draw();
+        $('.g-cp-q', L.box).oninput = (e) => { q = e.target.value; draw(); };
+        body.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-key]'); if (!b) return;
+            filt.key = b.dataset.key === filt.key ? '' : b.dataset.key;
+            UI.closeLayer(L);
+            refresh();
+        });
+        onLongPress(body, (e) => e.target.closest && e.target.closest('[data-key]'), (b) => renameChip(b.dataset.key, async () => { UI.closeLayer(L); await refresh(); }));
+        trBtn.onclick = async () => {
+            const ens = list.filter((c) => !c.zh && c.key.startsWith('tag:')).map((c) => c.key.slice(4));
+            trBtn.disabled = true;
+            trBtn.textContent = '翻译中…';
+            try {
+                let n = 0;
+                for (let i = 0; i < ens.length; i += 80) n += await GalleryChars.translate(ens.slice(i, i + 80));
+                toast('success', '翻好了 ' + n + ' 个，用的是你的 AI 接口，不花 Anlas。翻得不对长按改');
+                UI.closeLayer(L);
+                await refresh();
+            } catch (err) {
+                toast('error', err.message || String(err), '翻译失败');
+                draw();
+            }
+        };
+    }
+
+    // ------------------------------------------------------------
     // 多选：批量保存、批量删除
     // ------------------------------------------------------------
     function startSelect(id) {
@@ -228,6 +370,7 @@
         n.textContent = '已选 ' + sel.size + ' 张';
         $('#g-sel-all', r).textContent = sel.size === selTotal ? '全不选' : '全选';
         $('#g-sel-save', r).disabled = $('#g-sel-del', r).disabled = !sel.size;
+        if ($('#g-sel-share', r)) $('#g-sel-share', r).disabled = !sel.size;
     }
     function bindSelBar(r, items) {
         selTotal = items.length;
@@ -246,7 +389,11 @@
                 { k: 'fav', label: '收藏', icon: ICON_STAR },
                 { k: 'unfav', label: '取消收藏', icon: ICON_STAR },
                 { k: 'album', label: '加进相册…', icon: ICON_ALBUM },
-            ].concat(inAlbum ? [{ k: 'out', label: '移出这个相册', icon: ICON_ALBUM }] : []));
+                { k: 'chars', label: '放到人物标签…', icon: ICON_TAG },
+            ].concat(inAlbum ? [{ k: 'out', label: '移出这个相册', icon: ICON_ALBUM }] : [])
+                .concat(filt.key ? [{ k: 'charOut', label: '移出「' + ((lastChips.find((c) => c.key === filt.key) || {}).label || '这个标签') + '」', icon: ICON_TAG }] : [])
+                .concat(window.ExportInfo ? [{ k: 'export', label: '导出（清除 / 保留图片信息）…', icon: ICON_EXPORT }] : []));
+            if (k === 'export') { await ExportInfo.open(items.filter((x) => sel.has(x.id)), 'save'); return; }
             if (k === 'fav' || k === 'unfav') { await Gallery.mark(ids, { fav: k === 'fav' }); toast('success', k === 'fav' ? '收藏了 ' + ids.length + ' 张' : '取消收藏 ' + ids.length + ' 张'); }
             else if (k === 'album') {
                 const a = await pickAlbum();
@@ -254,12 +401,30 @@
                 await Gallery.mark(ids, { album: a.id, on: true });
                 toast('success', '放进「' + a.name + '」' + ids.length + ' 张');
             } else if (k === 'out') { await Gallery.mark(ids, { album: filt.view, on: false }); toast('success', '移出了 ' + ids.length + ' 张（图还在）'); }
-            else return;
+            else if (k === 'chars') { if (!await pickChars(ids)) return; }
+            else if (k === 'charOut') {
+                const c = lastChips.find((x) => x.key === filt.key) || { key: filt.key };
+                await Gallery.mark(ids, { char: c, on: false });
+                toast('success', '从「' + (c.label || '这个标签') + '」移出了 ' + ids.length + ' 张（图还在）');
+            } else return;
             endSelect();
+        };
+        $('#g-sel-share', r).onclick = async (e) => {
+            const b = e.currentTarget, picked = items.filter((x) => sel.has(x.id));
+            b.disabled = true;
+            await ExportInfo.share(picked);
+            b.disabled = false;
         };
         $('#g-sel-save', r).onclick = async (e) => {
             const b = e.target;
             const picked = items.filter((x) => sel.has(x.id));
+            if (window.ExportInfo) {
+                b.disabled = true;
+                await ExportInfo.save(picked, (i, n) => { b.textContent = i + '/' + n; });
+                b.textContent = '保存';
+                b.disabled = false;
+                return;
+            }
             b.disabled = true;
             let ok = 0, where = '', err = '';
             for (const it of picked) {
@@ -291,8 +456,11 @@
         if (!item) return;
         const k = await menu('', [
             { k: 'save', label: '保存到手机', icon: UI.ICON.save },
+            { k: 'share', label: '分享', icon: ICON_SHARE },
+            { k: 'export', label: '导出（处理图片信息）…', icon: ICON_EXPORT },
             { k: 'fav', label: item.fav ? '取消收藏' : '收藏', icon: ICON_STAR },
             { k: 'album', label: '加进相册…', icon: ICON_ALBUM },
+            { k: 'chars', label: '人物标签…', icon: ICON_TAG },
             { k: 'recipe', label: '看配方', icon: ICON_INFO },
             { k: 'read', label: '读图片里藏的信息', icon: ICON_READ },
             { k: 'copy', label: '复制正面', icon: UI.ICON.copy },
@@ -305,7 +473,10 @@
             const a = await pickAlbum(item);
             if (a) { await Gallery.mark([item.id], { album: a.id, on: true }); toast('success', '放进「' + a.name + '」'); refresh(); }
         }
+        if (k === 'chars' && await pickChars([item.id])) refresh();
         if (k === 'save') save(item);
+        if (k === 'share') share(item);
+        if (k === 'export') exportAs(item);
         if (k === 'recipe') openRecipe(item);
         if (k === 'read') readItem(item);
         if (k === 'copy') UI.copyText((item.meta || {}).positive || item.tag);
@@ -328,11 +499,11 @@
             inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
         });
     }
-    async function newAlbum() {
-        const name = await ask('新建相册', '', '比如：小雪、壁纸、待修', '建好');
+    async function newAlbum(title, placeholder) {
+        const name = await ask(title || '新建相册', '', placeholder || '比如：小雪、壁纸、待修', '建好');
         if (!name) return null;
         const a = await Gallery.addAlbum(name);
-        toast('success', '建好了「' + a.name + '」，长按图片就能放进来');
+        if (!title) toast('success', '建好了「' + a.name + '」，长按图片就能放进来');
         return a;
     }
     /** 选一个相册（可以当场新建），返回相册或 null */
@@ -377,6 +548,7 @@
             + '<button class="btn small" id="g-pick">' + (p.saveTree ? '换一个文件夹' : '选文件夹') + '</button>'
             + '<label class="check" style="margin:8px 0 0"><input type="checkbox" id="g-hide"' + (p.saveHide ? ' checked' : '') + '><span>在这个文件夹里放 .nomedia，系统相册里看不到</span></label></div>'
             + '<div style="margin:-4px 0 14px;font-size:12px;color:var(--faint)">存的都是原图，NAI 写在 PNG 里的提示词不会丢，拖回官网或用「读取图片信息」都能读出来。</div>'
+            + (window.ExportInfo ? ExportInfo.optionsHtml(p) : '')
             + '<div class="section-title">保存到手机的文件名</div>'
             + '<div class="field"><input type="text" id="g-rule" value="' + esc(p.nameRule || Gallery.NAME_RULE) + '" placeholder="' + esc(Gallery.NAME_RULE) + '">'
             + '<div class="g-tokens">' + Gallery.NAME_TOKENS.map(([t, h]) => '<button class="btn small" data-token="' + esc(t) + '" title="' + esc(h) + '">' + esc(t) + '</button>').join('') + '</div>'
@@ -442,6 +614,7 @@
             await Gallery.setPrefs({ save: v });
         }; });
         $('#g-pick', L.box).onclick = () => pick();
+        if (window.ExportInfo) ExportInfo.bindOptions(L.box);
         $('#g-hide', L.box).onchange = (e) => Gallery.setPrefs({ saveHide: e.target.checked });
         $('#g-jpg', L.box).onchange = (e) => Gallery.setPrefs({ jpg: e.target.checked });
         $('#g-q', L.box).onchange = (e) => Gallery.setPrefs({ quality: Number(e.target.value) });
@@ -459,7 +632,7 @@
     // ------------------------------------------------------------
     // 完整配方
     // ------------------------------------------------------------
-    const KNOWN = ['positive', 'negative', 'width', 'height', 'seed', 'model', 'sampler', 'steps', 'scale', 'size', 'cfgRescale', 'noiseSchedule', 'style', 'characters', 'vibes'];
+    const KNOWN = ['positive', 'negative', 'width', 'height', 'seed', 'model', 'sampler', 'steps', 'scale', 'size', 'cfgRescale', 'noiseSchedule', 'style', 'characters', 'vibes', 'dirRefs', 'request'];
 
     function recipeText(item) {
         const m = item.meta || {};
@@ -486,7 +659,8 @@
             ['AI 补的负面词', item.extraNegative],
             ['正面（实际发送）', m.positive],
             ['负面（实际发送）', m.negative],
-            ['角色', (m.characters || []).map((c, i) => '角色 ' + (i + 1) + '：' + c.tag + (c.negative ? '\n  不要：' + c.negative : '')).join('\n')],
+            ['角色', (m.characters || []).map((c, i) => '角色 ' + (i + 1) + '：' + (c.acts && c.acts.length ? c.acts.join(', ') + ', ' : '') + c.tag + (c.negative ? '\n  不要：' + c.negative : '')).join('\n')],
+            ['角色参考', (m.dirRefs || []).map((v) => v.name + '（' + ({ character: '角色', style: '画风' }[v.type] || '角色+画风') + '，强度 ' + v.strength + '，保真度 ' + v.fidelity + '）').join('\n')],
             ['画风参考图', (m.vibes || []).map((v) => v.name + '（强度 ' + v.strength + '，信息提取量 ' + v.info + '）').join('\n')],
             ['参数', rows.map((r) => r[0] + '：' + r[1]).join('\n')],
         ];
@@ -499,7 +673,7 @@
         const L = UI.openLayer('sheet', '<div class="grip"></div><h3>出图配方</h3>'
             + blocks.map((b, i) => '<div class="label row"><span class="grow">' + esc(b[0]) + '</span><button class="btn small" data-copy="' + i + '">复制</button></div>'
                 + '<pre class="recipe">' + esc(b[1]) + '</pre>').join('')
-            + '<div class="btns"><button class="btn" data-a="all">复制全部</button><button class="btn" data-a="seed">复制种子</button>'
+            + '<div class="btns"><button class="btn" data-a="req">复制正负面</button><button class="btn" data-a="all">复制全部</button><button class="btn" data-a="seed">复制种子</button>'
             + '<button class="btn primary" data-a="reuse">用这套重画</button></div>');
         L.box.onclick = (e) => {
             const c = e.target.closest('[data-copy]');
@@ -507,6 +681,7 @@
             const b = e.target.closest('[data-a]'); if (!b) return;
             if (b.dataset.a === 'all') UI.copyText(blocks.map((x) => '【' + x[0] + '】\n' + x[1]).join('\n\n'));
             if (b.dataset.a === 'seed') UI.copyText(String((item.meta || {}).seed));
+            if (b.dataset.a === 'req') UI.copyText(Nai.promptText(item.meta || {})); // 实际发给 NAI 的正负面（旧图没存分角色的，只有总的正负面）
             if (b.dataset.a === 'reuse') {
                 UI.closeLayer(L);
                 if (onReuse) onReuse();
@@ -602,6 +777,8 @@
             if (!rest || rest.startsWith('. ')) { nl = rest.slice(2); tag = tag.slice(0, qi).replace(/\s*,\s*$/, ''); }
         }
         tag = cutTail(cutHead(tag, clean(st.prefix)), clean(st.suffix));
+        const ns = String(st.nlSuffix || '').trim();
+        if (ns && nl.endsWith(ns)) nl = nl.slice(0, nl.length - ns.length).trim();
         let neg = cutHead(cutHead(info.negative.trim(), clean(Params.negativeOf(nai))), clean(st.negative));
         const p = info.params;
         return { desc: '', tag, nl, extraNegative: neg, meta: { size: p.width > p.height ? 'landscape' : 'portrait' } };
@@ -652,9 +829,16 @@
     // ------------------------------------------------------------
     // 大图
     // ------------------------------------------------------------
+    // 扩展口：大图下面第二排快捷按钮（编辑、去背景、放大…），
+    // GalleryPage.addViewerAction({ id, label, icon, show(item) 要不要显示, decorate(按钮, item) 挂花费, run(item, { close }) })
+    const viewerActs = [];
+    const addViewerAction = (a) => { const i = viewerActs.findIndex((x) => x.id === a.id); if (i >= 0) viewerActs[i] = a; else viewerActs.push(a); };
+
     async function openViewer(id, ids) {
         const master = await Gallery.list();
-        const items = ids ? master.filter((x) => ids.includes(x.id)) : master;
+        // 拷一份：看大图时新出的图（编辑、放大）插到图库最前面，不能把这里的顺序挤乱
+        // R18 开关关着时左右滑跳过 R18 图（点开的这张本身照常显示，比如创作页刚出好的）
+        const items = (ids ? master.filter((x) => ids.includes(x.id)) : master.slice()).filter((x) => x.id === id || !window.R18 || R18.visible(x));
         let idx = items.findIndex((x) => x.id === id);
         if (idx < 0) return;
         let url = '';
@@ -663,10 +847,12 @@
             + '<div class="v-tip" data-tip>左右滑换图 · 双指或双击放大 · 长按保存 · 上滑看配方</div>'
             + '<div class="acts big">'
             + '<button data-a="save">' + UI.ICON.save + '保存</button>'
+            + '<button data-a="share">' + ICON_SHARE + '分享</button>'
             + '<button data-a="recipe">' + ICON_INFO + '配方</button>'
             + '<button data-a="reuse">' + UI.ICON.reuse + '用这套重画</button>'
             + '<button data-a="copy">' + UI.ICON.copy + '复制正面</button>'
-            + '<button data-a="del" class="danger">' + UI.ICON.del + '删除</button></div></div>',
+            + '<button data-a="del" class="danger">' + UI.ICON.del + '删除</button></div>'
+            + '<div class="acts big v-quick" data-quick hidden></div></div>',
         { onClose: () => { if (url) URL.revokeObjectURL(url); document.removeEventListener('keydown', onKey); } });
         const stage = $('.v-stage', L.box), img = $('[data-img]', L.box);
         const cur = () => items[idx];
@@ -705,6 +891,15 @@
             url = blob ? URL.createObjectURL(blob) : '';
             img.src = url || item.thumb || '';
             resetZ(false);
+            quick(item);
+        }
+
+        function quick(item) {
+            const q = $('[data-quick]', L.box);
+            const acts = viewerActs.filter((a) => !a.show || a.show(item));
+            q.hidden = !acts.length;
+            q.innerHTML = acts.map((a) => '<button data-q="' + esc(a.id) + '">' + (a.icon || '') + esc(a.label) + '</button>').join('');
+            acts.forEach((a) => { if (a.decorate) a.decorate($('[data-q="' + a.id + '"]', q), item); });
         }
 
         /** 换到上一张(-1) / 下一张(1)，带滑动动画；到头了弹回去 */
@@ -832,11 +1027,17 @@
         async function longMenu() {
             const k = await menu('', [
                 { k: 'save', label: '保存到手机', icon: UI.ICON.save },
+                { k: 'share', label: '分享', icon: ICON_SHARE },
+                { k: 'export', label: '导出（处理图片信息）…', icon: ICON_EXPORT },
                 { k: 'copy', label: '复制正面', icon: UI.ICON.copy },
                 { k: 'recipe', label: '看配方', icon: ICON_INFO },
                 { k: 'read', label: '读图片里藏的信息', icon: ICON_READ },
+                { k: 'chars', label: '人物标签…', icon: ICON_TAG },
             ]);
+            if (k === 'chars' && await pickChars([cur().id])) refresh();
             if (k === 'save') save(cur());
+            if (k === 'share') share(cur());
+            if (k === 'export') exportAs(cur());
             if (k === 'copy') UI.copyText((cur().meta || {}).positive || cur().tag);
             if (k === 'recipe') openRecipe(cur(), close);
             if (k === 'read') readItem(cur());
@@ -851,16 +1052,23 @@
             refresh();
         };
 
+        $('[data-quick]', L.box).onclick = (e) => {
+            const b = e.target.closest('[data-q]'); if (!b) return;
+            const a = viewerActs.find((x) => x.id === b.dataset.q);
+            if (a) a.run(cur(), { close });
+        };
+
         $('.acts', L.box).onclick = async (e) => {
             const b = e.target.closest('button'); if (!b) return;
             const a = b.dataset.a, item = cur();
             if (a === 'save') save(item);
+            else if (a === 'share') share(item);
             else if (a === 'recipe') openRecipe(item, close);
             else if (a === 'copy') UI.copyText((item.meta || {}).positive || item.tag);
             else if (a === 'reuse') { close(); CreatePage.reuse(item); }
             else if (a === 'del') {
                 if (!await confirmDelete(item)) return;
-                if (items !== master) { const k = items.indexOf(item); if (k >= 0) items.splice(k, 1); }
+                { const k = items.indexOf(item); if (k >= 0) items.splice(k, 1); }
                 refresh();
                 if (!items.length) { close(); return; }
                 load(Math.min(idx, items.length - 1));
@@ -870,5 +1078,5 @@
         await load(idx);
     }
 
-    window.GalleryPage = { refresh, openViewer, openRecipe, showInfo, startSelect };
+    window.GalleryPage = { refresh, openViewer, openRecipe, showInfo, startSelect, addViewerAction, newAlbum };
 })();

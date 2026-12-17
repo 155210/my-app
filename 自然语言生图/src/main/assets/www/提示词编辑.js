@@ -4,7 +4,9 @@
  *  2. 调权重：联想条最左边 − 1.1 ＋，给光标所在的标签加减权重（V4 起写成 1.1::标签::，V3 写成 {标签} / [标签]）；ⓘ 看标签说明
  *  3. 语法高亮：加权（橙）、减权（蓝）、负权重（红）、画师（紫）、通配符（绿）、标签库里没有的标签（虚下划线）
  *
- * 高亮做法：格子背后垫一层同样字体、同样排版的 div 显示彩色文字，格子本身文字透明、光标照常。
+ * 高亮做法：格子背后垫一层同样字体、同样排版的 div，里面的字透明，只画彩色底色和虚下划线；格子本身的字照常显示。
+ * （以前是格子的字透明、背后那层显示彩色字，手机上两层排版只要差一点，就会出现滑不到底、选字选到一半停住，所以改成这样：
+ *  滑动、选字、光标都是格子自己的，背后那层就算偏一点也只是色块偏一点。）
  * 别的代码直接改 .value 不发 input 事件也没关系：每个格子的 value 赋值被接管了，改完自动重画。
  * 开关在设置 → 标签库（tags.complete、tags.highlight）。
  */
@@ -12,9 +14,15 @@
     'use strict';
 
     const { $, esc } = UI;
-    const SEL = ['#c-tag', '#c-neg', '#c-chars textarea[data-f]', 'textarea[data-k$="prefix"]', 'textarea[data-k$="suffix"]',
+    const SEL = ['#c-tag', '#c-neg', '#c-chars textarea[data-f]', 'textarea[data-k$="prefix"]', 'textarea[data-k$="suffix"]', 'textarea[data-k$="nlSuffix"]',
         'textarea[data-k^="nai.styles"][data-k$="quality"]', 'textarea[data-k$=".uc"]', 'textarea[data-k^="nai.styles"][data-k$="negative"]',
-        'textarea[data-k="nai.quality"]', 'textarea[data-k="nai.negative"]'].join(',');
+        'textarea[data-k="nai.quality"]', 'textarea[data-k="nai.negative"]',
+        // 图生图「编辑这张图」、通配符的每一行
+        'textarea[data-f="tag"]', 'textarea[data-f="negative"]', 'textarea[data-k^="tags.wildcards"][data-k$=".lines"]',
+        // 单行的：多角色互动动作、写真自己补的姿势/场景、衣柜每件衣服、表情/上色提示词、角色库外貌各栏；以后的格子加 data-tags 就行
+        '#c-chars input[data-g="act"]', 'input[data-ps="customPose"]', 'input[data-ps="customScene"]', 'input[data-ws]', 'input[type="text"][data-p]',
+        ...['fandom', 'sex', 'hair', 'eyes', 'skin', 'body', 'extra', 'outfit'].map((k) => 'input[type="text"][data-f="' + k + '"]'),
+        'textarea[data-tags]', 'input[data-tags]'].join(',');
     const opt = () => UI.settings.tags || {};
     const V3 = () => Params.isV3(UI.settings.nai.model);
 
@@ -80,9 +88,11 @@
     function pick(ta, tag) {
         const t = tokenAt(ta.value, ta.selectionStart);
         const s = t.pre + tag + t.post;
-        const atEnd = !/\S/.test(ta.value.slice(t.end).replace(/^[,，\s]*/, '')) && !/[,，]\s*$/.test(ta.value.slice(t.end));
+        const one = ta.tagName === 'INPUT' && ta.dataset.g === 'act'; // 互动动作只填一个标签，不补逗号
+        const atEnd = !one && !/\S/.test(ta.value.slice(t.end).replace(/^[,，\s]*/, '')) && !/[,，]\s*$/.test(ta.value.slice(t.end));
         if (atEnd) replaceRange(ta, t.start, ta.value.length, s + ', ');
         else replaceRange(ta, t.start, t.end, s);
+        if (ta.tagName === 'INPUT') ta.dispatchEvent(new Event('change', { bubbles: true }));
     }
 
     // ------------------------------------------------------------
@@ -135,7 +145,9 @@
             + (known && window.TagWiki ? '<button data-a="wiki" data-t="' + esc(known) + '" class="pe-i">ⓘ ' + esc((TagLib.get(known) || [])[1] || '说明') + '</button>' : '')
             + chips;
         if (!s.innerHTML) { hide(); return; }
-        if (s.previousElementSibling !== ta) ta.after(s);
+        // 单行框常和按钮挤在一行（.row）里，联想条放到那一行下面
+        const at = ta.tagName === 'INPUT' ? (ta.closest('.row') || ta) : ta;
+        if (s.previousElementSibling !== at) at.after(s);
         s.hidden = false;
         s.scrollLeft = 0;
     }
@@ -201,12 +213,16 @@
     const COPY = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
         'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderRadius', 'tabSize', 'wordSpacing', 'textIndent'];
     const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+    const protoIn = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
 
     function attach(ta) {
         if (ta.dataset.pe) return;
         ta.dataset.pe = '1';
+        const one = ta.tagName === 'INPUT'; // 单行框只联想、调权重，不垫高亮
+        const P = one ? protoIn : proto;
         let back = null;
         const draw = () => {
+            if (one) return;
             if (!opt().highlight || !ta.isConnected) { if (back) { back.remove(); back = null; ta.classList.remove('pe-on'); } return; }
             if (!back) {
                 back = document.createElement('div');
@@ -228,15 +244,16 @@
         };
         Object.defineProperty(ta, 'value', {
             configurable: true,
-            get() { return proto.get.call(this); },
-            set(v) { proto.set.call(this, v); draw(); if (cur === ta) update(); },
+            get() { return P.get.call(this); },
+            set(v) { P.set.call(this, v); draw(); if (cur === ta) update(); },
         });
-        ta.addEventListener('input', () => { draw(); if (cur === ta) update(); });
+        // 挂上之前就已经点进去的格子没有 focus 事件，打字时补上
+        ta.addEventListener('input', () => { draw(); if (document.activeElement === ta) { clearTimeout(hideT); cur = ta; } if (cur === ta) update(); });
         ta.addEventListener('scroll', () => { if (back) back.scrollTop = ta.scrollTop; });
         ta.addEventListener('focus', () => { clearTimeout(hideT); cur = ta; update(); });
         ta.addEventListener('blur', () => { hideT = setTimeout(() => { if (cur === ta) { cur = null; hide(); } }, 150); });
         ['click', 'keyup'].forEach((n) => ta.addEventListener(n, () => { if (cur === ta) update(); }));
-        if (window.ResizeObserver) new ResizeObserver(draw).observe(ta);
+        if (window.ResizeObserver && !one) new ResizeObserver(draw).observe(ta);
         ta.__peDraw = draw;
         draw();
     }
@@ -258,11 +275,11 @@
     setTimeout(scan, 0);
 
     document.head.insertAdjacentHTML('beforeend', '<style>'
-        + '.pe-back{position:absolute;z-index:0;box-sizing:border-box;border-style:solid;border-color:transparent;white-space:pre-wrap;overflow-wrap:break-word;word-break:break-word;overflow:hidden;color:var(--text);pointer-events:none;background:var(--bg)}'
-        + 'textarea.pe-on{position:relative;z-index:1;background:transparent!important;color:transparent!important;caret-color:var(--text)}'
-        + 'textarea.pe-on::placeholder{color:var(--faint)}textarea.pe-on::selection{color:transparent;background:rgba(226,166,91,.35)}'
-        + '.pe-up{color:#f0b46a}.pe-dn{color:#86aee8}.pe-neg{color:#ef7d75}.pe-op{color:var(--faint)}.pe-art{color:#c9a2ef}.pe-wc{color:#7fcf9a}'
-        + '.pe-unk{text-decoration:underline dotted rgba(232,179,94,.7);text-underline-offset:3px}'
+        + '.pe-back{position:absolute;z-index:0;box-sizing:border-box;border-style:solid;border-color:transparent;white-space:pre-wrap;overflow-wrap:break-word;overflow:hidden;color:transparent;pointer-events:none;background:var(--bg);-webkit-text-size-adjust:none;text-size-adjust:none;-webkit-user-select:none;user-select:none}'
+        + 'textarea.pe-on{position:relative;z-index:1;background:transparent!important}'
+        + '.pe-back span{border-radius:3px}'
+        + '.pe-up{background:rgba(240,180,106,.28)}.pe-dn{background:rgba(134,174,232,.28)}.pe-neg{background:rgba(239,125,117,.32)}.pe-art{background:rgba(201,162,239,.26)}.pe-wc{background:rgba(127,207,154,.28)}'
+        + '.pe-unk{text-decoration:underline dotted rgba(232,179,94,.85);text-underline-offset:3px}'
         + '.pe-strip{display:flex;gap:6px;overflow-x:auto;padding:6px 0 2px;scrollbar-width:none}.pe-strip::-webkit-scrollbar{display:none}'
         + '.pe-strip button{flex:none;border:1px solid var(--line);background:var(--bg3);border-radius:999px;padding:3px 10px;font-size:13px;color:var(--dim);white-space:nowrap}'
         + '.pe-strip button b{color:var(--text);font-weight:500}'
@@ -271,5 +288,5 @@
         + '.pe-strip .pe-i{color:var(--accent);border-color:rgba(226,166,91,.5)}'
         + '</style>');
 
-    window.PromptEdit = { tokenAt, parseWeight, withWeight, highlight, bump, pick, attach };
+    window.PromptEdit = { tokenAt, parseWeight, withWeight, highlight, bump, pick, attach, SEL };
 })();
