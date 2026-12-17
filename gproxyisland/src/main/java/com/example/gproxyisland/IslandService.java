@@ -863,7 +863,9 @@ public class IslandService extends Service {
                 TextView v = text(12, qr.fill >= 0 && qr.color != Ui.GREEN ? qr.color : Ui.FG, false);
                 v.setGravity(Gravity.END);
                 v.setText(qr.right);
-                line.addView(v, lp(qr.fill >= 0 ? sdp(46) : WRAP, WRAP, 0));
+                // 有条的行右边至少 46dp 让数字对齐；文字长（NAI「剩5%+额外77%」）就按实际宽度放，进度条让位，不截断
+                v.setMinWidth(qr.fill >= 0 ? sdp(46) : 0);
+                line.addView(v, lp(WRAP, WRAP, 0));
                 LinearLayout.LayoutParams lpp = lp(MATCH, WRAP, 0);
                 if (i > 0) lpp.topMargin = sdp(5);
                 col.addView(line, lpp);
