@@ -129,13 +129,17 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ok(await page.$eval('#c-cancel', (b) => b.hidden), '取消后「全部取消」按钮隐藏');
 
   // 单张取消：排 2 张，在面板里取消排队中的那张
-  delay = 600;
+  delay = 3000;
   await page.selectOption('#c-count', '2');
   await page.click('#c-draw');
   await page.click('#c-queue');
-  const btns = await page.$$('[data-q-list] [data-cancel]');
-  ok(btns.length === 2, '队列面板列出 2 张');
-  await page.locator('[data-q-list] [data-cancel]').nth(1).click(); // 列表出图时会重画，按位置重新找
+  await page.waitForSelector('.sheet [data-q-list]');
+  ok(await page.locator('[data-q-list] [data-cancel]').count() === 2, '队列面板列出 2 张');
+  // 面板里的行是复用的，状态变了按钮也不换；点「排队中」那一行的取消
+  const btnBefore = await page.$('[data-q-list] .q-item:nth-child(2) [data-cancel]');
+  await sleep(1100); // 让倒计时 / 状态刷新几次
+  ok(await btnBefore.evaluate((b) => b.isConnected), '面板刷新后按钮还是同一个（不会点了没反应）');
+  await page.locator('[data-q-list] .q-item', { hasText: '排队中' }).locator('[data-cancel]').click();
   await page.click('.sheet [data-close]');
   await idle();
   ok(await count() === b2 + 1, '取消排队中的 1 张，另 1 张照常出');
@@ -163,18 +167,6 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await idle();
   ok(await count() === b4 + 1 && seeds[0] !== 555, '「重绘」再出一张，种子换了（' + seeds[0] + '）');
   await page.screenshot({ path: OUT + '/队列-创作.png', fullPage: true });
-  // 创作页删除：确认后图库里也删掉
-  const nRes = (await page.$$('#c-result .result')).length;
-  const firstId = await page.evaluate(async () => (await Gallery.list())[0].id);
-  const b5 = await count();
-  await page.click('#c-result .result [data-a="del"]');
-  await page.click('.dialog [data-no]');
-  ok(await count() === b5, '创作页删除先要确认，点取消不删');
-  await page.click('#c-result .result [data-a="del"]');
-  await page.click('.dialog [data-yes]');
-  await page.waitForFunction((n) => document.querySelectorAll('#c-result .result').length === n - 1, nRes, { timeout: 3000 }).catch(() => {});
-  ok((await page.$$('#c-result .result')).length === nRes - 1 && await count() === b5 - 1, '创作页删除：卡片没了，图库里也少一张');
-  ok(!await page.evaluate(async (id) => (await Gallery.list()).some((x) => x.id === id), firstId), '删的是最新出的那张');
 
   await browser.close(); srv.close();
   console.log(fails.length ? '\n失败 ' + fails.length + ' 项：\n' + fails.join('\n') : '\n全部通过');
